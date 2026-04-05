@@ -1,3 +1,41 @@
+/**
+ * DoctorProcessAnimation.tsx
+ *
+ * Purpose:
+ *   Animates the second stage of the clinical workflow: a physician reviewing the
+ *   nurse-assessed patient data and generating clinical orders (lab work, prescriptions,
+ *   imaging, etc.) in the EHR system. A "Clinical Note" file icon then travels from
+ *   the doctor to the computer monitor to complete the handoff.
+ *
+ * How it fits into the system:
+ *   This component occupies the BOTTOM pane of CombinedAnimation. It is hidden until
+ *   `start` transitions from false -> true (triggered by the nurse pane completing).
+ *   The `resetToken` prop can optionally replay the final file-handoff animation.
+ *
+ * Animation sequence (once `start` becomes true):
+ *   1. The doctor panel fades in with a spring transition.
+ *   2. Clinical order cards stagger in (one per `staggerMs` ms).
+ *   3. After all cards appear, the file icon animates from the doctor to the monitor.
+ *   4. The "Clinical Note" card appears in the monitor screen.
+ *
+ * Design notes:
+ *   - `usePrevious` detects the false -> true edge on `start` so the animation only
+ *     triggers once regardless of how many re-renders occur while `start = true`.
+ *   - Layout-relative coordinates for the file animation are computed via
+ *     `getBoundingClientRect` in a `useLayoutEffect`, so they stay accurate across
+ *     different viewport widths (responsive to window resize).
+ *   - `AnimatePresence` wraps the whole panel so it can fade out cleanly if ever
+ *     `start` were set back to false.
+ *
+ * Learning notes:
+ *   - The stagger pattern (delay = index * perItemDelaySec) is the standard way to
+ *     create "cascade" reveals without manual timers. The same technique is used in
+ *     design tools like Figma's Smart Animate and production component libraries.
+ *   - Computing animation coordinates from DOM rects rather than hard-coded values
+ *     makes the component layout-independent — a common pattern in tooltip/popover
+ *     positioning and drag-and-drop systems.
+ */
+
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 

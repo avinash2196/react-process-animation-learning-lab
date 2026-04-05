@@ -1,7 +1,45 @@
+/**
+ * CombinedAnimation.tsx
+ *
+ * Purpose:
+ *   Orchestrates the full two-stage clinical workflow animation by composing
+ *   NurseAssessmentAnimation and DoctorProcessAnimation with a file-transfer
+ *   bridge between them.
+ *
+ * How it fits into the system:
+ *   This is the top-level animation component rendered by App.tsx. It manages
+ *   the sequencing logic so that the Doctor pane only activates after the
+ *   Nurse pane completes — mirroring the real handoff model in clinical systems.
+ *
+ * Component responsibilities:
+ *   - NurseAssessmentAnimation (top pane): nurse documents vitals and sends file
+ *   - BridgePath (middle): animated file icon flying between panes
+ *   - DoctorProcessAnimation (bottom pane): doctor receives file, creates orders
+ *
+ * State machine (simplified):
+ *   IDLE -> [nurse completes] -> BRIDGE_RUNNING + BOTTOM_STARTED
+ *                             -> subsequent nurse restarts trigger bridge only
+ *
+ * Design notes:
+ *   - The bridge is driven by a raw rAF loop rather than Framer Motion's `animate`
+ *     prop so that the parent component has full read access to `bridgeProg` (0-1)
+ *     for potential future features like a progress indicator.
+ *   - `bottomStartedOnce` latches to true and never resets, so the Doctor pane
+ *     remains visible and animated after the first handoff; subsequent nurse restarts
+ *     only replay the bridge file icon.
+ *
+ * Learning notes:
+ *   - This component demonstrates the "lifting state up" pattern: sequencing logic
+ *     lives here rather than being duplicated in each child.
+ *   - The z-index layering (nurse z-40, bridge z-30, doctor z-20) ensures the file
+ *     icon transitions cleanly between panels without z-fighting.
+ */
+
 import React from "react";
 import { motion } from "framer-motion";
 import NurseAssessmentAnimation from "./NurseAssessmentAnimation";
 import DoctorProcessAnimation from "./DoctorProcessAnimation";
+import { clamp01, easeInOutCubic, cubicBezierPoint } from "./utils/animation";
 
 export interface CombinedAnimationProps {
   nurseIconUrl?: string;
@@ -116,18 +154,12 @@ export default function CombinedAnimation({
       {/* BOTTOM: always visible; step animation fires once when bottomStartedOnce becomes true */}
       <div className="relative z-20">
         <DoctorProcessAnimation
-		  doctorIconUrl={doctorIconUrl}
-		  computerIconUrl={computerIconUrl}
-		  fileIconUrl={fileIconUrl}
-		  steps={bottomSteps}
-		  start={bottomStartedOnce}   // stays true after first completion
-
-		  // If you want the final handoff to replay on each file run, include this:
-		  // resetToken={bridgeRun}
-
-		  // If you want to disable the final handoff entirely:
-		  // disableFinalHandoff
-		/>
+          doctorIconUrl={doctorIconUrl}
+          computerIconUrl={computerIconUrl}
+          fileIconUrl={fileIconUrl}
+          steps={bottomSteps}
+          start={bottomStartedOnce}
+        />
 
       </div>
     </div>
@@ -189,31 +221,4 @@ function BridgePath({
   );
 }
 
-// ------------------------- helpers -------------------------
-
-function cubicBezierPoint(
-  t: number,
-  x1: number,
-  y1: number,
-  cx1: number,
-  cy1: number,
-  cx2: number,
-  cy2: number,
-  x2: number,
-  y2: number
-) {
-  const u = 1 - t,
-    tt = t * t,
-    uu = u * u,
-    uuu = uu * u,
-    ttt = tt * t;
-  const x = uuu * x1 + 3 * uu * t * cx1 + 3 * u * tt * cx2 + ttt * x2;
-  const y = uuu * y1 + 3 * uu * t * cy1 + 3 * u * tt * cy2 + ttt * y2;
-  return { x, y };
-}
-function clamp01(n: number) {
-  return Math.min(1, Math.max(0, n));
-}
-function easeInOutCubic(t: number) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
+// All math utilities are imported from ./utils/animation
