@@ -1,8 +1,49 @@
+/**
+ * NurseAssessmentAnimation.tsx
+ *
+ * Purpose:
+ *   Animates the first stage of a clinical encounter: a nurse documenting patient
+ *   data (vitals, pain score, subjective notes) into an EHR system. The animation
+ *   then shows the completed assessment being transferred as a file to the next
+ *   stage in the workflow.
+ *
+ * How it fits into the system:
+ *   This component sits in the TOP pane of CombinedAnimation. It drives an internal
+ *   "progress" value from 0 -> 1 using requestAnimationFrame (rAF). When progress
+ *   reaches 1 it fires the `onComplete` callback, signalling CombinedAnimation to
+ *   start the bridge/file-transfer animation and then the Doctor pane.
+ *
+ * Timeline (progress 0.0 -> 1.0):
+ *   0.00 - 0.35  Nurse writes on notepad (scribble animation)
+ *   0.35 - 0.55  Arrow draws toward the system (currently transparent, structure kept)
+ *   0.35 - 0.80  File icon arcs from notepad toward EHR monitor
+ *   0.60         Vitals card appears in monitor
+ *   0.75         Pain card appears in monitor
+ *   0.90         Subjective Notes card appears in monitor
+ *   1.00         onComplete fires -> bridge animation starts
+ *
+ * Design notes:
+ *   - rAF-based progress (not CSS transitions) was chosen so that the speed of every
+ *     sub-animation can be driven from a single, inspectable number. This pattern is
+ *     common in game engines and canvas renderers; it makes speed tweaks trivial.
+ *   - Icons accept optional URL overrides so the component can be themed without code
+ *     changes - all defaults are inline SVG, keeping the demo self-contained.
+ *
+ * Learning notes:
+ *   - `mapRange` converts a global progress slice into a local 0-1 sub-progress,
+ *     the same concept used in video-editing timeline tracks.
+ *   - `useMemo` wraps icon components to prevent unnecessary re-renders every frame
+ *     (the rAF loop calls setStep ~60 times per second).
+ */
+
 import React, { useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Play, Pause, RotateCcw, Settings2 } from "lucide-react";
+import { clamp01, mapRange, easeInOutQuad } from "./utils/animation";
 
-// Default Nurse SVG (fallback if no nurseIconUrl given)
+// ---------------------------------------------------------------------------
+// Fallback SVG icons - used when no external icon URL is provided
+// ---------------------------------------------------------------------------
+
 const SvgNurseCap = () => (
   <svg viewBox="0 0 160 160" className="w-36 h-36">
     <defs>
@@ -21,7 +62,6 @@ const SvgNurseCap = () => (
   </svg>
 );
 
-// Default Monitor SVG (fallback if no computerIconUrl given)
 const DefaultMonitor = ({ children }: { children: React.ReactNode }) => (
   <div className="rounded-3xl bg-slate-200 p-3 border border-slate-300 shadow-inner">
     <div className="rounded-2xl bg-white p-4 border border-slate-200 space-y-3">
@@ -31,7 +71,6 @@ const DefaultMonitor = ({ children }: { children: React.ReactNode }) => (
   </div>
 );
 
-// Default output icons
 const DefaultVitalsIcon = () => (
   <svg viewBox="0 0 48 48" className="w-6 h-6">
     <path d="M8 24c0-8.836 7.164-16 16-16s16 7.164 16 16-7.164 16-16 16S8 32.836 8 24z" fill="#e6f7ee" />
@@ -55,26 +94,40 @@ const DefaultNotesIcon = () => (
   </svg>
 );
 
-// Monitor card for outputs (with scale option)
-const MonitorCard: React.FC<{ title: string; visible: boolean; Icon: React.FC<any>; scale?: number }> =
-  ({ title, visible, Icon, scale = 1 }) => (
-    <motion.div
-      initial={{ opacity: 0, y: 8, scale: 0.98 }}
-      animate={visible ? { opacity: 1, y: 0, scale: 1 * scale } : { opacity: 0, y: 8, scale: 0.98 * scale }}
-      transition={{ type: "spring", stiffness: 260, damping: 22 }}
-       className={`flex items-center gap-2 rounded-lg border p-2 text-sm ${
-      visible ? "bg-emerald-50 border-emerald-200" : "bg-transparent border-transparent"
-    }`}  
-      style={{ transform: `scale(${scale})` }}
-    >
-      <Icon />
-      <div className="text-slate-800 font-medium">{title}</div>
-    </motion.div>
-  );
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
 
-// Scribble effect for nurse writing
+/**
+ * MonitorCard - A single animated data row inside the EHR monitor.
+ * Fades in with a spring animation when `visible` becomes true.
+ */
+const MonitorCard: React.FC<{
+  title: string;
+  visible: boolean;
+  Icon: React.FC;
+  scale?: number;
+}> = ({ title, visible, Icon, scale = 1 }) => (
+  <motion.div
+    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+    animate={visible ? { opacity: 1, y: 0, scale: 1 * scale } : { opacity: 0, y: 8, scale: 0.98 * scale }}
+    transition={{ type: "spring", stiffness: 260, damping: 22 }}
+    className={`flex items-center gap-2 rounded-lg border p-2 text-sm ${
+      visible ? "bg-emerald-50 border-emerald-200" : "bg-transparent border-transparent"
+    }`}
+    style={{ transform: `scale(${scale})` }}
+  >
+    <Icon />
+    <div className="text-slate-800 font-medium">{title}</div>
+  </motion.div>
+);
+
+/**
+ * NurseScribble - Simulates a nurse filling in a form by progressively
+ * revealing horizontal lines, like handwriting growing across a notepad.
+ */
 const NurseScribble: React.FC<{ progress: number }> = ({ progress }) => {
-  const lines = new Array(10).fill(0).map((_, i) => {
+  const lines = Array.from({ length: 10 }, (_, i) => {
     const pct = Math.min(1, Math.max(0, progress * 1.2 - i * 0.08));
     return (
       <div key={i} className="h-2 my-1 bg-slate-300 rounded" style={{ width: `${pct * 100}%` }} />
@@ -83,12 +136,15 @@ const NurseScribble: React.FC<{ progress: number }> = ({ progress }) => {
   return <div className="w-full">{lines}</div>;
 };
 
-// Arrow animation (hidden until progress starts)
+/**
+ * ArrowToSystem - Draws a dashed line from the notepad toward the EHR monitor.
+ * Currently rendered with transparent stroke (structure kept for future use).
+ */
 const ArrowToSystem: React.FC<{ progress: number }> = ({ progress }) => {
-  if (progress <= 0) return null; // don't render before start
+  if (progress <= 0) return null;
 
   const length = 320;
-  const dash = Math.max(0.0001, length * progress); // grows from 0 → full
+  const dash = Math.max(0.0001, length * progress);
 
   return (
     <motion.svg
@@ -100,8 +156,7 @@ const ArrowToSystem: React.FC<{ progress: number }> = ({ progress }) => {
     >
       <defs>
         <marker id="arrowHead" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
-          <path d="M0,0 L10,3 L0,6 Z" fill="transparent"//fill="#1f2937"
-		  />
+          <path d="M0,0 L10,3 L0,6 Z" fill="transparent" />
         </marker>
       </defs>
       <line
@@ -109,8 +164,7 @@ const ArrowToSystem: React.FC<{ progress: number }> = ({ progress }) => {
         y1="40"
         x2="320"
         y2="40"
-      //  stroke="#1f2937"
-	  stroke="transparent"
+        stroke="transparent"
         strokeWidth="6"
         strokeDasharray={`${dash} ${length}`}
         markerEnd={progress > 0.05 ? "url(#arrowHead)" : undefined}
@@ -119,29 +173,32 @@ const ArrowToSystem: React.FC<{ progress: number }> = ({ progress }) => {
   );
 };
 
-// Smooth ease so it feels slower but still reaches 100%
-function easeInOutQuad(t: number) {
-  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-}
-
-// File packet moving along a 180° arc path
-const FileTransfer: React.FC<{ progress: number; fileIconUrl?: string }> = ({ progress, fileIconUrl }) => {
+/**
+ * FileTransfer - Animates a file icon moving along a semicircular arc inside
+ * the nurse panel (from left/notepad side to right/monitor side).
+ *
+ * Uses SVG `getPointAtLength` to follow an SVG arc path, which keeps the
+ * motion path as declarative SVG rather than hard-coded math.
+ */
+const FileTransfer: React.FC<{ progress: number; fileIconUrl?: string }> = ({
+  progress,
+  fileIconUrl,
+}) => {
   if (!fileIconUrl || progress <= 0 || progress > 1) return null;
 
-  const p = easeInOutQuad(clamp01(progress)); // eased 0..1
+  const p = easeInOutQuad(clamp01(progress));
 
-  // Half-circle arc from left (10,40) to right (320,40) with big radius
   const pathData = "M 10 40 A 155 155 0 0 1 320 40";
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", pathData);
+  const svgPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  svgPath.setAttribute("d", pathData);
 
-  const L = path.getTotalLength();
-  const pt = path.getPointAtLength(L * p);
+  const totalLength = svgPath.getTotalLength();
+  const point = svgPath.getPointAtLength(totalLength * p);
 
-  // Convert to percentage for positioning inside relative container
-  const viewW = 340, viewH = 80;
-  const leftPct = (pt.x / viewW) * 100;
-  const topPct  = (pt.y / viewH) * 100;
+  const viewW = 340;
+  const viewH = 80;
+  const leftPct = (point.x / viewW) * 100;
+  const topPct = (point.y / viewH) * 100;
 
   return (
     <motion.div
@@ -155,96 +212,128 @@ const FileTransfer: React.FC<{ progress: number; fileIconUrl?: string }> = ({ pr
       animate={{ opacity: 1, scale: 3.9 }}
       transition={{ duration: 0.2 }}
     >
-      <img
-        src={fileIconUrl}
-        alt="File icon"
-        className="w-8 h-8 object-contain"
-      />
+      <img src={fileIconUrl} alt="File icon" className="w-8 h-8 object-contain" />
     </motion.div>
   );
 };
 
-export default function NurseAssessmentAnimation({
-  nurseIconUrl,
-  computerIconUrl,
-  fileIconUrl, // <-- added to props
-  vitalsIconUrl,
-  painIconUrl,
-  subjectiveIconUrl,
-  onComplete,
-}: {
+// ---------------------------------------------------------------------------
+// Public component API
+// ---------------------------------------------------------------------------
+
+export interface NurseAssessmentAnimationProps {
   nurseIconUrl?: string;
   computerIconUrl?: string;
   fileIconUrl?: string;
   vitalsIconUrl?: string;
   painIconUrl?: string;
   subjectiveIconUrl?: string;
+  /** Called once when the full animation sequence reaches completion. */
   onComplete?: () => void;
-}) {
-  const [isPlaying, setPlaying] = useState(true);
-  const [speed, setSpeed] = useState(1);
+}
+
+// ---------------------------------------------------------------------------
+// Main component
+// ---------------------------------------------------------------------------
+
+/**
+ * NurseAssessmentAnimation
+ *
+ * Orchestrates the nurse-side clinical workflow animation:
+ *   1. Nurse writes assessment data on a notepad.
+ *   2. File packet travels to the EHR monitor.
+ *   3. Assessment entries appear in the monitor one by one.
+ *   4. `onComplete` is invoked so the parent can chain the next stage.
+ */
+export default function NurseAssessmentAnimation({
+  nurseIconUrl,
+  computerIconUrl,
+  fileIconUrl,
+  vitalsIconUrl,
+  painIconUrl,
+  subjectiveIconUrl,
+  onComplete,
+}: NurseAssessmentAnimationProps) {
   const [step, setStep] = useState(0);
+  const [firedComplete, setFiredComplete] = useState(false);
 
-  const NurseIcon = useMemo(() => nurseIconUrl
-    ? () => <img src={nurseIconUrl} alt="Nurse" className="w-36 h-36 object-contain" />
-    : SvgNurseCap, [nurseIconUrl]);
+  // Total animation wall-clock duration in milliseconds.
+  const ANIMATION_DURATION_MS = 6000;
 
-  const VitalsIcon = useMemo(() => vitalsIconUrl
-    ? () => <img src={vitalsIconUrl} alt="Vitals" className="w-6 h-6" />
-    : DefaultVitalsIcon, [vitalsIconUrl]);
-
-  const PainIcon = useMemo(() => painIconUrl
-    ? () => <img src={painIconUrl} alt="Pain" className="w-6 h-6" />
-    : DefaultPainIcon, [painIconUrl]);
-
-  const NotesIcon = useMemo(() => subjectiveIconUrl
-    ? () => <img src={subjectiveIconUrl} alt="Notes" className="w-6 h-6" />
-    : DefaultNotesIcon, [subjectiveIconUrl]);
-
+  // Drive progress 0 -> 1 using rAF delta-time so playback is frame-rate-independent.
   React.useEffect(() => {
     let raf = 0;
     let last = performance.now();
-    const dur = 6000;
+
     const tick = (now: number) => {
       const dt = now - last;
       last = now;
-      if (isPlaying) {
-        setStep(s => {
-          let ns = s + (dt * speed) / dur;
-          if (ns >= 1) ns = 1;
-          return ns;
-        });
-      }
+      setStep((s) => {
+        if (s >= 1) return 1;
+        return Math.min(1, s + dt / ANIMATION_DURATION_MS);
+      });
       raf = requestAnimationFrame(tick);
     };
+
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, speed]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Timeline slices
-  const writeProg = clamp01(mapRange(step, 0.0, 0.35));
-  const arrowProg = clamp01(mapRange(step, 0.35, 0.55)); // arrow draws here
-  const fileProg  = clamp01(mapRange(step, 0.35, 0.80)); // file travels here
+  // Fire onComplete exactly once when the timeline reaches the end.
+  React.useEffect(() => {
+    if (!firedComplete && step >= 1) {
+      setFiredComplete(true);
+      onComplete?.();
+    }
+  }, [step, firedComplete, onComplete]);
+
+  // Memoised icon components - prevents re-creating on every rAF tick.
+  const NurseIcon = useMemo(
+    () =>
+      nurseIconUrl
+        ? () => <img src={nurseIconUrl} alt="Nurse" className="w-36 h-36 object-contain" />
+        : SvgNurseCap,
+    [nurseIconUrl],
+  );
+
+  const VitalsIcon = useMemo(
+    () =>
+      vitalsIconUrl
+        ? () => <img src={vitalsIconUrl} alt="Vitals" className="w-6 h-6" />
+        : DefaultVitalsIcon,
+    [vitalsIconUrl],
+  );
+
+  const PainIcon = useMemo(
+    () =>
+      painIconUrl
+        ? () => <img src={painIconUrl} alt="Pain" className="w-6 h-6" />
+        : DefaultPainIcon,
+    [painIconUrl],
+  );
+
+  const NotesIcon = useMemo(
+    () =>
+      subjectiveIconUrl
+        ? () => <img src={subjectiveIconUrl} alt="Notes" className="w-6 h-6" />
+        : DefaultNotesIcon,
+    [subjectiveIconUrl],
+  );
+
+  // Timeline slices - each maps a global progress window to [0, 1].
+  const writeProg = mapRange(step, 0.0, 0.35);
+  const arrowProg = mapRange(step, 0.35, 0.55);
+  const fileProg  = mapRange(step, 0.35, 0.80);
 
   const showVitals = step >= 0.6;
   const showPain   = step >= 0.75;
   const showNotes  = step >= 0.9;
-const [firedComplete, setFiredComplete] = useState(false);
 
-React.useEffect(() => {
-  if (!firedComplete && step >= 1) {
-    setFiredComplete(true);
-    onComplete?.();
-  }
-}, [step, firedComplete, onComplete]);
   return (
     <div className="w-full min-h-[520px] bg-gradient-to-br from-slate-50 to-slate-100 rounded-2xl p-6">
-      {/* Controls */}
-      
-
-      {/* Stage */}
       <div className="grid grid-cols-12 gap-6 items-center">
-        {/* Nurse */}
+
+        {/* Left: Nurse + notepad */}
         <div className="col-span-4 flex gap-4">
           <NurseIcon />
           <div className="w-full max-w-[260px] p-3 bg-amber-50 border border-amber-200 rounded-2xl shadow-inner">
@@ -253,7 +342,7 @@ React.useEffect(() => {
           </div>
         </div>
 
-        {/* Arrow + moving file */}
+        {/* Centre: Arrow + file transfer icon */}
         <div className="col-span-4 relative z-0">
           {(arrowProg > 0 || fileProg > 0) && (
             <>
@@ -263,34 +352,33 @@ React.useEffect(() => {
           )}
         </div>
 
-        {/* Monitor */}
+        {/* Right: EHR monitor displaying assessment results */}
         <div className="col-span-4">
           {computerIconUrl ? (
-            <div className="relative flex justify-center items-center z-10 -translate-x-18" style={{ maxWidth: "400px", width: "400px"}}>
-              <img src={computerIconUrl} alt="Computer" className="w-full h-auto object-contain" />
+            <div
+              className="relative flex justify-center items-center z-10 -translate-x-18"
+              style={{ maxWidth: "400px", width: "400px" }}
+            >
+              <img src={computerIconUrl} alt="EHR Monitor" className="w-full h-auto object-contain" />
               <div
                 className="absolute flex flex-col items-center justify-center space-y-1"
                 style={{ top: "8%", left: "13%", width: "74%", height: "56%" }}
               >
-                <MonitorCard title="Vitals" visible={showVitals} Icon={DefaultVitalsIcon} scale={1.0} />
-                <MonitorCard title="Pain Assessment" visible={showPain} Icon={DefaultPainIcon} scale={1.0} />
-                <MonitorCard title="Subjective Notes" visible={showNotes} Icon={DefaultNotesIcon} scale={1.0} />
+                <MonitorCard title="Vitals" visible={showVitals} Icon={VitalsIcon} scale={1.0} />
+                <MonitorCard title="Pain Assessment" visible={showPain} Icon={PainIcon} scale={1.0} />
+                <MonitorCard title="Subjective Notes" visible={showNotes} Icon={NotesIcon} scale={1.0} />
               </div>
             </div>
           ) : (
             <DefaultMonitor>
-              <MonitorCard title="Vitals" visible={showVitals} Icon={DefaultVitalsIcon} />
-              <MonitorCard title="Pain Assessment" visible={showPain} Icon={DefaultPainIcon} />
-              <MonitorCard title="Subjective Notes" visible={showNotes} Icon={DefaultNotesIcon} />
+              <MonitorCard title="Vitals" visible={showVitals} Icon={VitalsIcon} />
+              <MonitorCard title="Pain Assessment" visible={showPain} Icon={PainIcon} />
+              <MonitorCard title="Subjective Notes" visible={showNotes} Icon={NotesIcon} />
             </DefaultMonitor>
           )}
         </div>
+
       </div>
     </div>
   );
-}
-
-function clamp01(n: number) { return Math.min(1, Math.max(0, n)); }
-function mapRange(v: number, a: number, b: number) {
-  if (v <= a) return 0; if (v >= b) return 1; return (v - a) / (b - a);
 }

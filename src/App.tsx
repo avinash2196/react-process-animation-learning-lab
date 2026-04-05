@@ -12,7 +12,6 @@ export default function App() {
           bottomSteps={[
            { title: "Lab Order" }, { title: "Prescription Order" }, { title: "Imaging Order"},{ title: "Follow up"},{ title: "Referral"},
           ]}
-          topDurationMs={6000}     // should match NurseAssessmentAnimation
           bridgeDurationMs={1600}
         />
       </div>
